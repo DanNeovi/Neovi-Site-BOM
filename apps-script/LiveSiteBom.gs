@@ -58,7 +58,7 @@ function readStateSheet_(name) {
     const entry = JSON.parse(String(row[2]));
     if (row[0] === 'item') items.push(entry);
     else if (row[0] === 'category') categories.push(entry);
-    else throw new Error('Unknown state row ' + row[0]);
+    else if (row[0] !== 'change') throw new Error('Unknown state row ' + row[0]);
   }
   return {items, categories};
 }
@@ -69,7 +69,18 @@ function readState_() {
 }
 
 function readHistory_() {
-  return {revisions:spreadsheet_().getSheets().map(s=>s.getName()).filter(n=>/^State_v\d+$/.test(n)).map(n=>Number(n.slice(7))).sort((a,b)=>b-a)};
+  const active = meta_().revision;
+  const sheets = spreadsheet_().getSheets()
+    .filter(sheet => /^State_v\d+$/.test(sheet.getName()) && Number(sheet.getName().slice(7)) <= active)
+    .sort((a, b) => Number(b.getName().slice(7)) - Number(a.getName().slice(7)));
+  const revisions = sheets.map(sheet => Number(sheet.getName().slice(7)));
+  const activity = sheets.slice(0, 20).flatMap((sheet, index) => {
+    const cell = sheet.getRange(1, 4).getValue();
+    if (!cell) return [];
+    const { savedAt, action, added, updated, removed, categoryChanges } = JSON.parse(String(cell));
+    return [{ revision: revisions[index], savedAt, action, added, updated, removed, categoryChanges }];
+  });
+  return { revisions, activity };
 }
 
 // A failed write may leave a new hidden tab behind. Remove only a tab created
@@ -119,18 +130,56 @@ function validateState_(value) {
   }
 }
 
-function writeState_(value, revision, nonce, actor, sourceSheet, sourceHash) {
+function revisionChanges_(before, after, field) {
+  const id = item => field === 'items' ? item.lineId : JSON.stringify(item.path);
+  const old = new Map(before[field].map(item => [id(item), item]));
+  const next = new Map(after[field].map(item => [id(item), item]));
+  const changes = [];
+  for (const [key, item] of next) {
+    const previous = old.get(key);
+    if (!previous) {
+      changes.push({ id: key, type: 'added' });
+      continue;
+    }
+    const fields = [...new Set([...Object.keys(previous), ...Object.keys(item)])]
+      .filter(name => JSON.stringify(previous[name]) !== JSON.stringify(item[name]));
+    if (fields.length) changes.push({ id: key, type: 'updated', fields });
+  }
+  for (const key of old.keys()) {
+    if (!next.has(key)) changes.push({ id: key, type: 'removed' });
+  }
+  return changes;
+}
+
+function writeState_(value, revision, nonce, actor, sourceSheet, sourceHash, action = 'save') {
   validateState_(value);
   const name = STATE_PREFIX + revision;
   if (spreadsheet_().getSheetByName(name)) throw new Error('Revision already exists');
   const previous=meta_();
+  const previousState = readStateSheet_(previous.sheet);
+  const itemChanges = revisionChanges_(previousState, value, 'items');
+  const categories = revisionChanges_(previousState, value, 'categories');
+  const savedAt = new Date().toISOString();
+  const activity = { savedAt, actor, action, added: 0, updated: 0, removed: 0, categoryChanges: categories.length };
+  for (const change of itemChanges) activity[change.type]++;
   const sheet = spreadsheet_().insertSheet(name);
   try {
-    sheet.getRange(1,1,1,3).setValues([['Type','ID or path','JSON']]);
-    const rows = value.items.map(item=>['item',item.lineId,JSON.stringify(item)]).concat(value.categories.map(category=>['category',category.path.join(' / '),JSON.stringify(category)]));
+    sheet.getRange(1,1,1,4).setValues([['Type','ID or path','JSON',JSON.stringify(activity)]]);
+    const rows = value.items.map(item=>['item',item.lineId,JSON.stringify(item)])
+      .concat(value.categories.map(category=>['category',category.path.join(' / '),JSON.stringify(category)]));
+    // Earlier readers use only A:C. Keep audit data in D so reverting the
+    // deployed script still allows it to read revisions created by this one.
+    const auditRows = [
+      ...itemChanges.map(change => [JSON.stringify({ ...change, record: 'item' })]),
+      ...categories.map(change => [JSON.stringify({ ...change, record: 'category' })]),
+    ];
+    const rowCount = 1 + Math.max(rows.length, auditRows.length);
+    const currentRows = sheet.getMaxRows();
+    if (rowCount > currentRows) sheet.insertRowsAfter(currentRows, rowCount - currentRows);
     if (rows.length) sheet.getRange(2,1,rows.length,3).setValues(rows);
+    if (auditRows.length) sheet.getRange(2,4,auditRows.length,1).setValues(auditRows);
     sheet.hideSheet();
-    spreadsheet_().getSheetByName(META_SHEET).getRange(2,1,1,7).setValues([[name,revision,nonce,new Date().toISOString(),actor,sourceSheet||previous.sourceSheet,sourceHash||previous.sourceHash]]);
+    spreadsheet_().getSheetByName(META_SHEET).getRange(2,1,1,7).setValues([[name,revision,nonce,savedAt,actor,sourceSheet||previous.sourceSheet,sourceHash||previous.sourceHash]]);
     SpreadsheetApp.flush();
   } catch (error) {
     rollbackCreatedSheetIfUnreferenced_(sheet,previous);
@@ -154,7 +203,7 @@ function restore_(p) {
   if (Number(p.revision) !== m.revision) return ContentService.createTextOutput('Revision conflict');
   if (!Number.isSafeInteger(target) || target < 1 || target >= m.revision) throw new Error('Invalid restore revision');
   const value = readStateSheet_(STATE_PREFIX+target);
-  writeState_(value,m.revision+1,String(p.nonce || ''),String(p.actor || 'WorkNeovi editor')+' restored '+target);
+  writeState_(value,m.revision+1,String(p.nonce || ''),String(p.actor || 'WorkNeovi editor'),undefined,undefined,'restore '+target);
   return ContentService.createTextOutput('Restored revision ' + target);
 }
 
@@ -179,7 +228,7 @@ function source_(p) {
     sourceTab.getRange(1,1,1,3).setValues([['Type','ID or path','JSON']]);
     if(incoming.items.length)sourceTab.getRange(2,1,incoming.items.length,3).setValues(incoming.items.map(i=>['item',i.lineId,JSON.stringify(i)]));
     sourceTab.hideSheet();
-    writeState_({items:merged,categories},m.revision+1,String(p.nonce || ''),'NeoviOne export',sourceName,hash);
+    writeState_({items:merged,categories},m.revision+1,String(p.nonce || ''),'NeoviOne export',sourceName,hash,'source import');
   } catch (error) {
     rollbackCreatedSheetIfUnreferenced_(sourceTab,m);
     throw error;

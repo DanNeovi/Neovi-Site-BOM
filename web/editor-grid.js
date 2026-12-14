@@ -35,8 +35,11 @@
     if (column.required && !value) throw new Error(column.label + ' cannot be blank.');
     if (column.numeric) {
       if (!value) return null;
+      if (!/^(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?$|^\.[0-9]+$/.test(value)) {
+        throw new Error(column.label + ' needs a nonnegative number, such as 50 or 1,250.5.');
+      }
       const number = Number(value.replaceAll(',', ''));
-      if (!Number.isFinite(number) || number < 0) throw new Error(column.label + ' must be a nonnegative number.');
+      if (!Number.isFinite(number)) throw new Error(column.label + ' is too large.');
       return number;
     }
     if (column.boolean) {
@@ -51,7 +54,7 @@
     }
     return value;
   }
-  window.createSiteBomGrid = function ({ getLive, commitDraft, mark, renderAll, status }) {
+  window.createSiteBomGrid = function ({ getLive, commitDraft, mark, renderAll, status, syncSaveButton }) {
     const byId = id => document.getElementById(id);
     const viewport = byId('gridViewport');
     const table = byId('gridTable');
@@ -112,12 +115,19 @@
       updateSelection();
     }
     function applyChanges(entries) {
-      if (!entries.length) return;
-      if (commitDraft() === false) return;
-      const next = entries.map(({ row, col, raw }) => {
-        const item = rows[row], column = columns[col];
-        if (!item || !column) throw new Error('Paste extends beyond the visible table.');
-        return { item, column, value: parseValue(raw, column) };
+      if (!entries.length) return false;
+      const values = entries.map(({ row, col, raw, id }) => {
+        const lineId = id ?? rows[row]?.lineId;
+        const column = columns[col];
+        if (!lineId || !column) throw new Error('Paste extends beyond the visible table.');
+        return { lineId, column, value: parseValue(raw, column) };
+      });
+      if (commitDraft() === false) return false;
+      const items = new Map(getLive().items.map(item => [item.lineId, item]));
+      const next = values.map(({ lineId, column, value }) => {
+        const item = items.get(lineId);
+        if (!item) throw new Error('An edited row is no longer available.');
+        return { item, column, value };
       });
       for (const { item, column, value } of next) {
         if (column.key === 'phase' || column.key === 'stage') {
@@ -129,6 +139,7 @@
       }
       mark();
       renderAll();
+      return true;
     }
     function selectedText() {
       const rect = rectangle();
@@ -141,7 +152,10 @@
       const rect = rectangle(), repeat = matrix.length === 1 && matrix[0].length === 1 && rect && (rect.bottom > rect.top || rect.right > rect.left);
       const top = repeat ? rect.top : focus.row, left = repeat ? rect.left : focus.col;
       const height = repeat ? rect.bottom - rect.top + 1 : matrix.length;
-      const width = repeat ? rect.right - rect.left + 1 : Math.max(...matrix.map(line => line.length));
+      const width = repeat ? rect.right - rect.left + 1 : matrix[0].length;
+      if (!repeat && matrix.some(line => line.length !== width)) {
+        throw new Error('Paste a rectangular selection to keep quantities in their columns.');
+      }
       if (top + height > rows.length || left + width > columns.length) throw new Error('Paste extends beyond the visible table.');
       const entries = [];
       for (let r = 0; r < height; r++) for (let c = 0; c < width; c++) {
@@ -150,22 +164,37 @@
         entries.push({ row: top + r, col, raw: repeat ? matrix[0][0] : (matrix[r][c] ?? '') });
       }
       if (!entries.length) throw new Error('The selected cells are read only.');
-      applyChanges(entries);
+      if (!applyChanges(entries)) return;
       select(top + height - 1, left + width - 1);
       status(`${entries.length} cell(s) updated in your draft. Save shared changes to publish.`);
     }
+    function hasDraft() {
+      return !!editor && editor.input.value !== editor.original;
+    }
     function closeEditor(save) {
-      if (!editor) return;
-      const { input, row, col } = editor;
+      if (!editor) return true;
+      const pending = editor;
+      const { input, row, col, id } = pending;
+      const changed = hasDraft();
       editor = null;
-      const raw = input.value;
+      if (save && changed) {
+        try {
+          if (!applyChanges([{ row, col, id, raw: input.value }])) {
+            editor = pending;
+            return false;
+          }
+        } catch (error) {
+          editor = pending;
+          status(error.message, 'error');
+          return false;
+        }
+      }
       input.remove();
-      if (!save) return;
-      try { applyChanges([{ row, col, raw }]); select(row, col); }
-      catch (error) { status(error.message, 'error'); select(row, col); }
+      syncSaveButton();
+      return true;
     }
     function edit(initial) {
-      if (!inBounds(focus)) return;
+      if (!inBounds(focus) || !closeEditor(true)) return;
       const { row, col } = focus, column = columns[col];
       if (column.readonly) { status(column.label + ' is read only.', 'error'); return; }
       const cell = table.querySelector(`td[data-row="${row}"][data-col="${col}"]`);
@@ -173,19 +202,22 @@
       const box = cell.getBoundingClientRect(), parent = viewport.getBoundingClientRect();
       const input = document.createElement(column.key === 'itemNotes' || column.key === 'specification' ? 'textarea' : 'input');
       input.className = 'grid-cell-editor';
-      input.value = initial ?? String(display(rows[row], column));
+      const original = String(display(rows[row], column));
+      input.value = initial ?? original;
       input.style.left = `${box.left - parent.left + viewport.scrollLeft}px`;
       input.style.top = `${box.top - parent.top + viewport.scrollTop}px`;
       input.style.width = `${Math.max(box.width, 210)}px`;
       input.style.height = `${Math.max(box.height, input.tagName === 'TEXTAREA' ? 92 : 35)}px`;
       viewport.append(input);
-      editor = { input, row, col };
+      editor = { input, row, col, id: rows[row].lineId, original };
+      syncSaveButton();
+      input.addEventListener('input', syncSaveButton);
       input.focus();
       if (initial === undefined) input.select();
       input.addEventListener('keydown', event => {
-        if (event.key === 'Escape') { event.preventDefault(); closeEditor(false); }
-        else if (event.key === 'Enter' && (input.tagName !== 'TEXTAREA' || event.ctrlKey)) { event.preventDefault(); closeEditor(true); select(Math.min(row + 1, rows.length - 1), col, false, true); }
-        else if (event.key === 'Tab') { event.preventDefault(); closeEditor(true); select(row, Math.min(col + (event.shiftKey ? -1 : 1), columns.length - 1), false, true); }
+        if (event.key === 'Escape') { event.preventDefault(); closeEditor(false); select(row, col); }
+        else if (event.key === 'Enter' && (input.tagName !== 'TEXTAREA' || event.ctrlKey)) { event.preventDefault(); if (closeEditor(true)) select(Math.min(row + 1, rows.length - 1), col, false, true); }
+        else if (event.key === 'Tab') { event.preventDefault(); if (closeEditor(true)) select(row, Math.min(col + (event.shiftKey ? -1 : 1), columns.length - 1), false, true); }
       });
       input.addEventListener('blur', () => { if (editor?.input === input) closeEditor(true); });
     }
@@ -193,6 +225,7 @@
       const cell = event.target.closest('td[data-row]');
       if (!cell || event.button !== 0) return;
       event.preventDefault();
+      if (!closeEditor(true)) return;
       dragging = true;
       select(Number(cell.dataset.row), Number(cell.dataset.col), event.shiftKey);
     });
@@ -204,7 +237,7 @@
     document.addEventListener('mouseup', () => { dragging = false; });
     table.addEventListener('dblclick', event => {
       const cell = event.target.closest('td[data-row]');
-      if (cell) { select(Number(cell.dataset.row), Number(cell.dataset.col)); edit(); }
+      if (cell && closeEditor(true)) { select(Number(cell.dataset.row), Number(cell.dataset.col)); edit(); }
     });
     viewport.addEventListener('keydown', event => {
       if (editor || !inBounds(focus)) return;
@@ -234,6 +267,13 @@
       const left = viewport.scrollLeft + heading.getBoundingClientRect().left - viewport.getBoundingClientRect().left - stickyWidth - 8;
       viewport.scrollTo({ left: Math.max(0, left), behavior: 'smooth' });
     });
+    byId('gridEdit').addEventListener('click', () => {
+      if (!inBounds(focus)) {
+        status('Select a cell to edit.', 'error');
+        return;
+      }
+      edit();
+    });
     byId('gridCopy').addEventListener('click', async () => { try { if (!selectedText()) throw new Error('Select cells to copy.'); await navigator.clipboard.writeText(selectedText()); status('Selection copied.'); } catch (error) { status(error.message, 'error'); } });
     byId('gridExport').addEventListener('click', () => {
       const csv = [columns.map(column => column.label), ...rows.map(item => columns.map(column => display(item, column)))].map(line => line.map(csvCell).join(',')).join('\r\n') + '\r\n';
@@ -242,8 +282,10 @@
     });
     byId('gridAddItem').addEventListener('click', () => {
       try {
+        const live = getLive();
+        if (!live) throw new Error('Reload the shared BOM before adding a row.');
         if (commitDraft() === false) return;
-        const live = getLive(), base = rows[focus?.row] || rows.at(-1) || live.items.at(-1);
+        const base = rows[focus?.row] || rows.at(-1) || live.items.at(-1);
         const id = 'SITE-' + crypto.randomUUID().split('-')[0].toUpperCase();
         live.items.push({ lineId: id, itemId: id, catalogId: id, description: 'New item', phase: base?.phase || 'Foundation', stage: base?.stage || 'New work area', phaseOrder: base?.phaseOrder ?? 99, stageOrder: base?.stageOrder ?? 99, checklistGroup: base?.checklistGroup || 'Materials', categoryPath: [...(base?.categoryPath || ['Materials'])], unit: 'EA', siteQuantity: null, listedQuantity: null, siteChecked: false, itemNotes: '', manualOrder: live.items.length, createdBySite: true });
         mark(); renderAll();
@@ -252,6 +294,9 @@
         else status('Row added outside the current filter. Clear filters to edit it.');
       } catch (error) { status(error.message, 'error'); }
     });
-    return { render, reset: () => { changed.clear(); anchor = focus = null; render(); } };
+    return {
+      render, hasDraft, commit: () => closeEditor(true),
+      reset: () => { closeEditor(false); changed.clear(); anchor = focus = null; render(); },
+    };
   };
 })();

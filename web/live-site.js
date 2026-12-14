@@ -1,8 +1,20 @@
 (function () {
   'use strict';
   const insideWorkNeovi = location.pathname.startsWith('/apps/site-bom/content/');
-  const endpoint = insideWorkNeovi ? '/api/site-bom/state' : window.SITE_BOM_LIVE_URL;
-  if (!endpoint) return;
+  const publicEndpoint = window.SITE_BOM_LIVE_URL;
+  const endpoint = insideWorkNeovi ? '/api/site-bom/state' : publicEndpoint;
+  sharedProgress = true;
+  const published = Number.isSafeInteger(data.publishedRevision) && Number.isFinite(Date.parse(data.publishedAt))
+    ? { revision: data.publishedRevision, updatedAt: data.publishedAt } : null;
+  progress = published ? sharedProgressFor(data.items) : {};
+  function sharedProgressFor(items) {
+    return Object.fromEntries(items.map(item => [
+      item.lineId, { quantity: item.siteQuantity ?? null, done: Boolean(item.siteChecked) },
+    ]));
+  }
+  function savedAt(revision) {
+    return new Date(revision.updatedAt).toLocaleString();
+  }
   const banner = document.createElement('div');
   banner.setAttribute('role', 'status');
   banner.style.cssText = 'padding:6px 16px;background:#fff3cd;color:#463b15;text-align:center;font:11px Segoe UI,Arial,sans-serif';
@@ -16,56 +28,36 @@
     editLink.textContent = 'Edit shared BOM';
     editLink.className = 'header-link edit-link';
   }
-  function readPublicJsonp() {
-    return new Promise((resolve, reject) => {
-      let url;
-      try {
-        url = new URL(endpoint);
-        if (url.protocol !== 'https:' || url.hostname !== 'script.google.com' ||
-            !/^\/macros\/s\/[^/]+\/exec$/.test(url.pathname)) {
-          throw new Error('Invalid shared BOM address');
-        }
-      } catch (error) { reject(error); return; }
-      const callback = 'siteBomCallback_' + crypto.randomUUID().replaceAll('-', '');
-      url.searchParams.set('mode', 'read');
-      url.searchParams.set('callback', callback);
-      url.searchParams.set('_', Date.now());
-      const script = document.createElement('script');
-      let finished = false;
-      const finish = (error, data) => {
-        if (finished) return;
-        finished = true;
-        clearTimeout(timer);
-        script.remove();
-        delete window[callback];
-        if (error) reject(error); else resolve(data);
-      };
-      const timer = setTimeout(() => finish(new Error('Shared BOM request timed out')), 20000);
-      window[callback] = data => finish(null, data);
-      script.onerror = () => finish(new Error('Shared BOM could not be reached'));
-      script.src = url.toString();
-      document.head.append(script);
+  async function readState(address, authenticated) {
+    const url = new URL(address, location.origin);
+    if (!authenticated && (url.protocol !== 'https:' || url.hostname !== 'script.google.com' ||
+        !/^\/macros\/s\/[^/]+\/exec$/.test(url.pathname))) {
+      throw new Error('Invalid shared BOM address');
+    }
+    url.searchParams.set('mode', 'read');
+    const response = await fetch(url, {
+      credentials: authenticated ? 'same-origin' : 'omit',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(authenticated ? 12000 : 10000),
     });
-  }
-  async function readOnce() {
-    if (!insideWorkNeovi) return readPublicJsonp();
-    const url = new URL(endpoint, location.origin);
-    url.searchParams.set('mode','read');
-    url.searchParams.set('_',Date.now());
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(),20000);
-    try {
-      const response = await fetch(url,{credentials:'same-origin',cache:'no-store',signal:controller.signal});
-      if (!response.ok) throw new Error('Shared BOM returned HTTP '+response.status);
-      return await response.json();
-    } finally { clearTimeout(timer); }
+    if (!response.ok) throw new Error('Shared BOM returned HTTP ' + response.status);
+    const live = await response.json();
+    const ids = new Set();
+    if (!Number.isSafeInteger(live?.revision) || live.revision < 1 ||
+        !Array.isArray(live.items) || !live.items.length || !Number.isFinite(Date.parse(live.updatedAt)) ||
+        !live.items.every(item => item && typeof item.lineId === 'string' && item.lineId &&
+          typeof item.description === 'string' && item.description.trim() && !ids.has(item.lineId) && ids.add(item.lineId))) {
+      throw new Error('Invalid shared BOM response');
+    }
+    return { ...live, canEdit: authenticated && live.canEdit === true };
   }
   async function readShared() {
-    let error;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try { return await readOnce(); } catch (e) { error = e; }
+    try {
+      return await readState(endpoint, insideWorkNeovi);
+    } catch (error) {
+      if (!insideWorkNeovi || !publicEndpoint) throw error;
+      return readState(publicEndpoint, false);
     }
-    throw error;
   }
   const originalTable = table;
   const originalInlineDetails = inlineDetails;
@@ -82,7 +74,7 @@
   sourceOrder = (a,b) => Number.isFinite(a.manualOrder) && Number.isFinite(b.manualOrder) && a.manualOrder!==b.manualOrder
     ? a.manualOrder-b.manualOrder : originalSourceOrder(a,b);
   const originalOpenProgress = openProgress;
-  let loading=false, loaded=false, retryTimer=null, retryDelay=30000;
+  let loading=false, lastLive=null, retryTimer=null, retryDelay=15000, lastCheck=0;
   const retryButton=document.createElement('button');
   retryButton.type='button';
   retryButton.textContent='Retry live connection';
@@ -96,40 +88,63 @@
   async function loadShared(){
     if(loading)return;
     loading=true;
-    banner.textContent='Loading shared Site BOM…';
+    clearTimeout(retryTimer);
+    retryTimer=null;
+    banner.textContent=published
+      ? 'Hosted Site BOM · revision '+published.revision+' · saved '+savedAt(published)
+      : 'Checking the shared BOM…';
     try{
       const live=await readShared();
-      if(!Array.isArray(live.items)||!Number.isSafeInteger(live.revision))throw new Error('Invalid shared BOM');
-      if (editLink) {
-        if (live.canEdit) document.querySelector('.header-actions')?.append(editLink);
-        else editLink.remove();
-      }
-      if (insideWorkNeovi) openProgress = live.canEdit ? id => {
+      const displayed = lastLive || published;
+      if (displayed && live.revision < displayed.revision) throw new Error('Shared BOM returned an older revision');
+      const changed = !displayed || live.revision !== displayed.revision || live.updatedAt !== displayed.updatedAt;
+      const canEdit = Boolean(editLink && live.canEdit);
+      const editAccessChanged = sharedProgressEditable !== canEdit;
+      sharedProgressEditable = canEdit;
+      if (canEdit) document.querySelector('.header-actions')?.append(editLink);
+      else editLink?.remove();
+      if (insideWorkNeovi) openProgress = canEdit ? id => {
         window.top.location.href = '/apps/site-bom/editor#' + encodeURIComponent(id);
       } : originalOpenProgress;
-      data.items=live.items;
-      topFolders.splice(0,topFolders.length,...[...new Set(live.items.map(i=>itemPath(i)[0]))].sort());
-      sheetReferenceCounts.clear();
-      for(const i of live.items)if(i.checklistSource&&i.originalLineId)
-        sheetReferenceCounts.set(i.originalLineId,(sheetReferenceCounts.get(i.originalLineId)||0)+1);
-      progress=Object.fromEntries(live.items.map(i=>[i.lineId,{quantity:i.siteQuantity??null,done:!!i.siteChecked}]));
+      if (changed) {
+        data.items=live.items;
+        topFolders.splice(0,topFolders.length,...[...new Set(live.items.map(i=>itemPath(i)[0]))].sort());
+        sheetReferenceCounts.clear();
+        for(const i of live.items)if(i.checklistSource&&i.originalLineId)
+          sheetReferenceCounts.set(i.originalLineId,(sheetReferenceCounts.get(i.originalLineId)||0)+1);
+        progress=sharedProgressFor(live.items);
+      }
+      lastLive=live;
+      data.publishedRevision=live.revision;
+      data.publishedAt=live.updatedAt;
+      if (changed || editAccessChanged) render();
       banner.style.background='#e9f6ed';banner.style.color='#19522e';
       banner.textContent='Shared Site BOM · revision '+live.revision+' · saved '+new Date(live.updatedAt).toLocaleString();
-      render();
       const tag=document.querySelector('.topline .tag');
-      if(tag)tag.textContent='Monroe · shared live BOM';
-      loaded=true;retryDelay=30000;clearTimeout(retryTimer);retryTimer=null;
-    }catch(error){
-      loaded=false;
-      if (editLink) editLink.remove();
-      if (insideWorkNeovi) openProgress = originalOpenProgress;
+      if(tag)tag.textContent='Monroe · shared revision '+live.revision;
+      retryDelay=15000;
+    }catch{
+      editLink?.remove();
+      if (sharedProgressEditable) {
+        sharedProgressEditable=false;
+        openProgress=originalOpenProgress;
+        render();
+      }
       banner.style.background='#fff3cd';banner.style.color='#463b15';
-      banner.textContent='Shared BOM unavailable. Showing the last published snapshot; editing is paused. '+error.message+' ';
+      const displayed=lastLive||published;
+      banner.textContent=displayed
+        ? 'Live connection unavailable. Showing verified revision '+displayed.revision+' · saved '+savedAt(displayed)+'. '
+        : 'Live Site BOM is unavailable. Showing the published planning snapshot. ';
+      const tag=document.querySelector('.topline .tag');
+      if(tag)tag.textContent=displayed?'Monroe · published revision '+displayed.revision:'Monroe · planning snapshot';
       banner.append(retryButton);
       scheduleRetry();
-    }finally{loading=false;}
+    }finally{loading=false;lastCheck=Date.now();}
   }
-  window.addEventListener('online',()=>{if(!loaded)loadShared();});
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!loaded)loadShared();});
+  window.addEventListener('online',loadShared);
+  document.addEventListener('visibilitychange',()=>{
+    if(!document.hidden && (retryTimer || Date.now()-lastCheck>60000))loadShared();
+  });
+  render();
   loadShared();
 })();

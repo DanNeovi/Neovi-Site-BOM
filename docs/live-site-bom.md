@@ -39,7 +39,7 @@ is versioned in `apps-script/LiveSiteBom.gs`.
 The website loads the latest Sheet revision on page open. The WorkNeovi editor
 uses the signed-in session; its backend derives the audit actor and sends a
 private 64-character writer token to Apps Script after the writer is enabled.
-No writer token belongs in browser code or the public GitHub repository. Apps
+The writer token stays with the signed-in editor backend and Apps Script. Apps
 Script stores only a salted hash of the token and rejects anonymous writes.
 The public site still exposes BOM data to any visitor, so do not put secrets
 in item fields.
@@ -102,30 +102,60 @@ was applied as a narrow patch to the live script.
 The Apps Script URL is public configuration. Never commit the writer token,
 Script Properties, OAuth tokens, or the local encrypted token file.
 
-## Automatic NeoviOne / Drive export refresh
+## Automated source review
 
-When NeoviOne produces a new `G:\My Drive\SiteBOM\NeoviBOM.html`, the local
-sync hashes the canonical `snapshot.items` payload and compares that SHA-256
-with `Meta` in the live Sheet. HTML timestamps and document-list changes alone
-do not create new Sheet revisions. The first run after this hash-method change
-will create one migration revision because older `Meta` values used the entire
-HTML file hash. The sync merges new source
-rows by permanent ID while preserving fields edited on the website. User-added
-items remain. If a source item disappears, the live version is retained and
-marked `sourceMissing` for review. A conflict or unreadable export stops the
-sync; it never silently replaces editor changes.
+When a Monroe export is available, the processor reads it and the current shared
+revision. It matches permanent line IDs and creates a private queue at
+`G:\My Drive\SiteBOM\_Internal\Live BOM Review\Review.md`. The scheduled
+Windows intake checks new exports and runs this comparison every 15 minutes
+when the user session and Drive mount are available. The review can also be
+run with `python scripts/review-shared-bom.py`. The manual command shares
+the local review lock with the scheduled processor. Automated source review uses the read endpoint and
+produces no Sheet writes. Use `--private-only` for processing without the
+shared read.
 
-After the writer credential is configured, run `scripts/setup-live-sync.ps1` interactively as the
-Windows user who has G: mounted. It asks for the same private writer token and
-encrypts it with Windows DPAPI under
-`%LOCALAPPDATA%\Neovi\SiteBomLive\token.txt`. A changed
-Monroe export then triggers the Sheet sync in the same processing run. There
-is no timed sync task. `scripts/run-live-sync.ps1` can also be run manually.
-On a separate processor host, store the token in a root-protected file and set
-`SITE_BOM_WRITER_TOKEN_FILE`; the token is never passed on a command line.
-If G: is unavailable or the computer is off, upload or connect the source
-again, or use **Check sources now** after it becomes available.
+The queue gives conflicts, missing rows or quantities, and new evidence their
+own questions. A saved site quantity takes precedence when comparing the
+published row. For example, a saved 50 mud mats and an export that says 30
+remain 50 in the BOM and surface a question about the 30. A blank stays unknown,
+zero stays zero, and different units go to review. The report links to the
+editor by row code. Use the source references and the existing row notes to
+record the reason for a decision.
 
-The GitHub Pages files are a fallback snapshot. **Live edits do not create a
-Git commit for each save**; the published page reads the Sheet every time it
-opens. Changes to the website code still publish through GitHub Actions.
+The private `History` folder records when a shared revision or source hash
+changed, with before and after values and the available revision timestamp and
+actor. Repeated checks of the same revision and export leave the report and change
+history alone. An observation can cover several
+intervening revisions. The new Apps Script records each save and restore in its
+own hidden state tab, with actor, timestamp, affected row IDs and changed
+fields. The editor shows activity summaries once that Apps Script version and
+the updated editor are deployed. Existing revisions remain restorable.
+
+The public catalog can read the Sheet directly. Its Pages workflow also embeds
+the current shared revision on publication and is scheduled twice per hour.
+That hosted copy remains usable when a browser cannot reach Google. If the
+workflow cannot fetch a valid revision, it fails before replacing the hosted
+copy.
+
+## Proposed next improvements
+
+1. Put a **Needs review** tab next to the shared table. Show the saved value,
+   proposed value, evidence link and question in one row. Offer **Keep site
+   value**, **Accept evidence**, and **Ask for clarification**. Remember each
+   decision against that evidence version so unchanged evidence stops returning
+   to the open queue. Reopen it if the cited source, quantity, unit or scope changes.
+2. Give each quantity a purpose. Track planned need, requested quantity,
+   ordered quantity and received quantity independently, with the unit displayed
+   beside each. For the mud-mat example, the row could retain a request for 50
+   alongside a drawing count of 30 and show who approved the request and why.
+   Require a short reason when accepting a proposal, removing a row, or
+   overriding a quantity.
+3. Index documents automatically and attach a specific file revision, sheet or
+   page to each extracted candidate. Flag superseded drawings, ambiguous IDs,
+   mismatched units, different scopes and missing source evidence before asking
+   for approval. Keep Monroe's reviewed quantities independent of the other
+   project exports.
+4. Give authorized users an in-app history filtered by project, item and date.
+   Show field-level before and after values and a revision comparison before
+   restore. Keep an explicit connection status and verify a reversible save,
+   readback and restore in TEST before enabling the shared writer on a live site.

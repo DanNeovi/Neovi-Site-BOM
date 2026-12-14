@@ -5,7 +5,12 @@ on:
     branches: [main]
     paths:
       - 'site/**'
+      - 'scripts/stamp-pages-live.mjs'
+      - 'src/live-bom-review.mjs'
+      - 'config/live-site-endpoint.json'
       - '.github/workflows/site-bom-pages.yml'
+  schedule:
+    - cron: '17,47 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -25,6 +30,17 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Embed the current shared revision
+        shell: bash
+        run: |
+          endpoint="$(node -p "require('./config/live-site-endpoint.json').url")"
+          curl --fail --silent --show-error --location --retry 2 --max-time 20 \
+            --proto '=https' --proto-redir '=https' \
+            --output "$RUNNER_TEMP/site-bom-state.json" "${endpoint}?mode=read"
+          node scripts/stamp-pages-live.mjs site/index.html "$RUNNER_TEMP/site-bom-state.json"
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:
