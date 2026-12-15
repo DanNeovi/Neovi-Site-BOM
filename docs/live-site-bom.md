@@ -89,11 +89,15 @@ was applied as a narrow patch to the live script.
    access **Anyone** for public reads. The same `/exec` URL remains in
    `config/live-site-endpoint.json`. The old six-digit PIN was rejected by the
    deployed version. The GitHub Pages editor now redirects to WorkNeovi.
-4. Set `SITE_BOM_WRITER_READY=1` only after the Apps Script hash exists. Open
-   the WorkNeovi TEST editor as an authorized account,
-   save one reversible test change, and verify the public page and the Sheet
-   revision both update. Restore the test revision. Verify an anonymous user
-   and a signed-in user without SiteBOM edit permission both receive a denial.
+4. Verify writes with an isolated TEST workbook and its own Apps Script web-app
+   deployment and writer credential. Compare the configured TEST endpoint
+   against the production read endpoint before enabling the TEST writer. The
+   WorkNeovi TEST hostname can use the shared live Sheet, so a hostname check
+   alone is insufficient. With TEST pointed at the isolated workbook, enable
+   `SITE_BOM_WRITER_READY=1`, save one reversible change, verify readback and
+   the revision activity entry, then restore and confirm the original data.
+   Check that an anonymous user and a signed-in user without editing access
+   receive a denial.
 5. In Apps Script run `retireLegacyPin` to delete old PIN properties. Check for
    and disable any older public web-app deployments that still accept a PIN.
 6. Release the WorkNeovi editor to production only after the TEST write and
@@ -118,9 +122,15 @@ The queue gives conflicts, missing rows or quantities, and new evidence their
 own questions. A saved site quantity takes precedence when comparing the
 published row. For example, a saved 50 mud mats and an export that says 30
 remain 50 in the BOM and surface a question about the 30. A blank stays unknown,
-zero stays zero, and different units go to review. The report links to the
-editor by row code. Use the source references and the existing row notes to
-record the reason for a decision.
+zero stays zero, and different units go to review. Manually added rows
+without a usable quantity also get a question. The report shows the phase
+and work area so repeated item names can be identified by their row IDs.
+
+Before the editor is verified, the report links to the public catalog and
+leaves row IDs as plain text. After an authenticated save and restore check,
+set `SITE_BOM_REVIEW_EDITOR_URL` on the processor to the verified HTTPS
+WorkNeovi editor address. It then includes item links. Use the source
+references and the existing row notes to record the reason for a decision.
 
 The private `History` folder records when a shared revision or source hash
 changed, with before and after values and the available revision timestamp and

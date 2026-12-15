@@ -18,6 +18,14 @@ if (!drive && !process.env.SITE_BOM_DRIVE_HTML) throw new Error('Set SITE_BOM_DR
 const sourcePath = process.env.SITE_BOM_DRIVE_HTML || path.join(drive, 'NeoviBOM.html');
 const destination = process.env.SITE_BOM_REVIEW_DIR || path.join(drive || path.dirname(sourcePath), '_Internal', 'Live BOM Review');
 const history = path.join(destination, 'History');
+// A SiteBOM administrator enables decision links after verifying the editor in
+// the intended environment. The public catalog remains available by default.
+const editorAddress = process.env.SITE_BOM_REVIEW_EDITOR_URL?.trim();
+const editor = editorAddress ? new URL(editorAddress) : null;
+if (editor && (editor.protocol !== 'https:' || editor.username || editor.password ||
+    editor.pathname !== '/apps/site-bom/editor' || editor.search || editor.hash)) {
+  throw new Error('SITE_BOM_REVIEW_EDITOR_URL must be the verified HTTPS WorkNeovi SiteBOM editor.');
+}
 const html = await fs.readFile(sourcePath, 'utf8');
 const match = html.match(/<script id="snapshot" type="application\/json">([\s\S]*?)<\/script>/);
 if (!match) throw new Error('The Drive HTML has no Site BOM snapshot.');
@@ -98,18 +106,20 @@ const headings = {
   'missing-source': 'Missing source rows',
   'new-quantity': 'New quantity evidence',
   'missing-quantity': 'Missing quantity evidence',
+  'manual-quantity': 'Manually added items needing quantities',
 };
 const sections = Object.entries(headings).flatMap(([type, title]) => {
   const rows = questions.filter(question => question.type === type);
   if (!rows.length) return [];
   return [`## ${title} (${rows.length})`, '',
-    '| Item | Saved in Site BOM | Found in export | Question |',
-    '| --- | --- | --- | --- |',
+    '| Item | Phase / work area | Saved in Site BOM | Found in export | Question |',
+    '| --- | --- | --- | --- | --- |',
     ...rows.map(q => {
       const label = cell(q.id);
-      const item = type === 'new-row' ? label : `[${label}](https://workneovi.co/apps/site-bom/editor#${encodeURIComponent(q.id)})`;
+      const item = editor && type !== 'new-row' ? `[${label}](${editor.href}#${encodeURIComponent(q.id)})` : label;
+      const location = [q.phase, q.workArea === q.phase ? null : q.workArea].filter(Boolean).join(' / ');
       const detail = q.evidenceDetails ? ` · ${cell(q.evidenceDetails).slice(0, 160)}` : '';
-      return `| ${item} · ${cell(q.name)} | ${show(q.saved, q.liveUnit)} | ${show(q.evidence, q.sourceUnit)}${detail} | ${cell(q.question)} |`;
+      return `| ${item} · ${cell(q.name)} | ${cell(location)} | ${show(q.saved, q.liveUnit)} | ${show(q.evidence, q.sourceUnit)}${detail} | ${cell(q.question)} |`;
     }), ''];
 });
 const activity = changes ?? (latestActivity
@@ -144,8 +154,11 @@ const reviewedAt = changes ? now : previous.checkedAt;
 const report = ['# Monroe Site BOM review', '',
   `Shared revision **${live.revision}** · saved ${reportDate(live.updatedAt)} · first observed with this export ${reportDate(reviewedAt)} (${localDate.resolvedOptions().timeZone})`,
   `Source export **${cell(path.basename(sourcePath))}**`, '',
-  'Check the listed questions against the source and your site requirements. Use the WorkNeovi editor to save decisions. The processor only reads the shared BOM.', '',
-  'The History folder records observed source and shared changes. If revisions were skipped between checks, use the editor revision history for individual saves.', '',
+  editor
+    ? 'Open an item in WorkNeovi to record the decision after checking the source and site scope.'
+    : 'This report is read-only. The WorkNeovi editor is awaiting release verification. Use the row IDs to find items in the [public Monroe catalog](https://danneovi.github.io/Neovi-Site-BOM/).',
+  '',
+  'The History folder records observed source and shared changes. One observation can cover multiple intervening revisions.', '',
   ...(sections.length ? sections : ['No quantity or source questions found.', '']),
   ...changeSections,
 ].join('\n');

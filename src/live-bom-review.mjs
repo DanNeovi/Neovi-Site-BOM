@@ -58,8 +58,9 @@ export function reviewSource(liveItems, sourceItems) {
   return [...new Set([...shared.keys(), ...source.keys()])].sort().flatMap(id => {
     const live = shared.get(id);
     const incoming = source.get(id);
-    const name = (live ?? incoming).description;
-    const item = { id, name, liveUnit: live?.unit ?? null, sourceUnit: incoming?.unit ?? null,
+    const row = live ?? incoming;
+    const item = { id, name: row.description, phase: row.phase ?? null, workArea: row.stage ?? null,
+      liveUnit: live?.unit ?? null, sourceUnit: incoming?.unit ?? null,
       saved: live ? quantity(live, true) : null, evidence: incoming ? quantity(incoming, false) : null,
       evidenceDetails: incoming?.listedQuantity != null
         ? (typeof incoming.checklistSource === 'string' && incoming.checklistSource) || 'Source export listed quantity'
@@ -67,6 +68,10 @@ export function reviewSource(liveItems, sourceItems) {
           ? 'Planning placeholder. Quantity needs confirmation.'
           : incoming?.monroeEstimate?.formula ?? incoming?.monroeEstimate?.assumption ?? null };
     if (!live) return [{ ...item, type: 'new-row', question: 'Does this source row belong in the shared site BOM?' }];
+    if (live.createdBySite && !item.saved && !item.evidence) return [{
+      ...item, type: 'manual-quantity',
+      question: 'Confirm the site scope, quantity and supporting evidence for this manually added item.',
+    }];
     if (!incoming) return live.createdBySite ? [] : [{
       ...item, type: 'missing-source', question: 'Is this still needed on site, or did the source omit or replace it?',
     }];

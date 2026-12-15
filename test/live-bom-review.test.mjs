@@ -39,3 +39,21 @@ test('history distinguishes changes in published quantities from changes in sour
   assert.deepEqual(sourceChange.changes, [{ field: 'listedQuantity', previous: 40, current: 30 }]);
   assert.throws(() => indexItems([mudmat, evidence]), /duplicate row ID/);
 });
+
+
+test('manually added rows without a quantity stay visible even without an export row', () => {
+  const manual = {
+    lineId: 'SITE-MINERAL-WOOL', description: 'Mineral wool', phase: 'Finishing',
+    stage: 'Truss Area Finish', unit: 'SQFT', createdBySite: true, siteChecked: true,
+  };
+  const questions = reviewSource([mudmat, manual], [mudmat]);
+  assert.equal(questions.length, 1);
+  const [question] = questions;
+  assert.equal(question.type, 'manual-quantity');
+  assert.equal(question.id, manual.lineId);
+  assert.equal(question.workArea, manual.stage);
+  assert.equal(question.saved, null);
+  assert.equal(question.evidence, null);
+  assert.deepEqual(reviewSource([mudmat, { ...manual, siteQuantity: 0 }], [mudmat]), []);
+  assert.deepEqual(reviewSource([mudmat, { ...manual, siteQuantity: 50 }], [mudmat]), []);
+});
