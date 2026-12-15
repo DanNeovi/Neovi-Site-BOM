@@ -155,8 +155,6 @@ scope are confirmed.
 ## Publishing path
 
 The generated report and viewer live under `G:\My Drive\SiteBOM`. The public
-GitHub site includes a fallback built from the Drive HTML and reads the live
-Google Sheet when available. The Sheet receives source changes only when the
-local export sync runs with its private writer token after the Apps Script
-writer migration is deployed. A successful local build is not proof that the
-live Sheet or GitHub Pages has received these changes.
+catalog shows the shared Google Sheet revision. The processor compares the
+generated export with that revision and saves questions and change history in
+`_Internal/Live BOM Review`. Apply approved quantity changes through WorkNeovi.

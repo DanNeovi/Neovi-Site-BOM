@@ -4,36 +4,35 @@ import argparse
 import os
 import subprocess
 import sys
-from pathlib import Path
 
-from auto_process_monroe import process as process_monroe
+from auto_process_monroe import ROOT, STATE, process as process_monroe
 from project_intake import process_all
 from project_registry import SITE_ROOT, load
+from processing_lock import processing_lock
 
 
-PIN_FILE = Path(os.environ.get('LOCALAPPDATA', str(Path.home() / 'AppData/Local'))) / 'Neovi/SiteBomLive/pin.txt'
-
-
-def sync_live_if_export_changed(changed):
-    if 'model quantities and G: exports' not in changed or not PIN_FILE.is_file():
-        return
-    runner = Path(__file__).with_name('run-live-sync.ps1')
-    result = subprocess.run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass',
-                             '-File', str(runner)], check=False)
-    if result.returncode:
-        raise RuntimeError(f'Google Sheet sync exited with code {result.returncode}')
+def review_shared_bom():
+    subprocess.run([sys.executable, str(ROOT / 'scripts/review-shared-bom.py')], cwd=ROOT, check=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--skip-monroe', action='store_true', help='Audit project intake only')
+    parser.add_argument('--private-only', action='store_true',
+                        help='Process private exports without reading the shared BOM')
     args = parser.parse_args()
+    with processing_lock(STATE.parent / 'processing.lock'):
+        process_projects(args)
+
+
+def process_projects(args):
     projects = load(SITE_ROOT)['projects']
     errors = []
     if not args.skip_monroe and any(p['id'] == 'monroe' for p in projects):
         try:
-            changed = process_monroe()
-            sync_live_if_export_changed(changed)
+            process_monroe(index_drawings=os.environ.get('SITE_BOM_SKIP_DRAWING_INDEX') != '1')
+            if not args.private_only:
+                review_shared_bom()
         except Exception as error:
             errors.append(('monroe', error))
     errors.extend(process_all(SITE_ROOT, projects))

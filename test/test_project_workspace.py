@@ -34,19 +34,25 @@ class ProjectRegistryTests(unittest.TestCase):
         self.assertEqual(cookie_value(header, 'sitebom_session'), 'valid_token-2')
         self.assertEqual(cookie_value(header, 'missing'), '')
 
-    def test_live_sheet_sync_runs_only_after_changed_export_and_pin_setup(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            pin = Path(temporary) / 'pin.txt'
-            with patch.object(auto_process_projects, 'PIN_FILE', pin), \
-                    patch.object(auto_process_projects.subprocess, 'run',
-                                 return_value=SimpleNamespace(returncode=0)) as run:
-                auto_process_projects.sync_live_if_export_changed(['model quantities and G: exports'])
-                run.assert_not_called()
-                pin.write_text('test-only-placeholder', encoding='utf-8')
-                auto_process_projects.sync_live_if_export_changed(['current AI Core and older drawing index'])
-                run.assert_not_called()
-                auto_process_projects.sync_live_if_export_changed(['model quantities and G: exports'])
-                run.assert_called_once()
+    def test_private_processing_updates_reports_without_shared_review(self):
+        projects = [{'id': 'monroe'}, {'id': 'test-house'}]
+        args = SimpleNamespace(skip_monroe=False, private_only=True)
+        with patch.object(auto_process_projects, 'load', return_value={'projects': projects}), \
+                patch.object(auto_process_projects, 'process_monroe') as monroe, \
+                patch.object(auto_process_projects, 'review_shared_bom') as sync, \
+                patch.object(auto_process_projects, 'process_all', return_value=[]) as intake:
+            auto_process_projects.process_projects(args)
+        monroe.assert_called_once()
+        intake.assert_called_once_with(auto_process_projects.SITE_ROOT, projects)
+        sync.assert_not_called()
+
+    def test_shared_review_runs_without_a_writer_or_powershell(self):
+        with patch.object(auto_process_projects.subprocess, 'run') as run:
+            auto_process_projects.review_shared_bom()
+            command = run.call_args.args[0]
+            self.assertEqual(command[0], sys.executable)
+            self.assertTrue(command[1].endswith('review-shared-bom.py'))
+            self.assertTrue(run.call_args.kwargs['check'])
 
     def test_project_creation_does_not_copy_unapproved_existing_exports(self):
         with tempfile.TemporaryDirectory() as temporary:

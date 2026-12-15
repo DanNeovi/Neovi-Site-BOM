@@ -21,13 +21,18 @@ function fixture(options={}) {
         getName(){return this.name},
         getSheetId(){return this.id},
         getLastRow(){return this.rows.length},
-        getRange(row,_column,_height,_width){
+        getMaxRows(){return 1000},
+        getRange(row,column,_height,_width){
           return {
-            getValues:()=>name==='Meta'?[meta.slice()]:sheet.rows.slice(row-1),
+            getValue:()=>sheet.rows[row-1]?.[column-1] ?? null,
+            getValues:()=>name==='Meta'?[meta.slice()]:sheet.rows.slice(row-1,row-1+_height).map(values=>Array.from({length:_width},(_,i)=>values?.[column-1+i]??'')),
             setValues:values=>{
               if(options.failSet?.(name,row))throw new Error('Simulated Sheet write failure');
               if(name==='Meta')meta=[...values[0]];
-              else values.forEach((value,index)=>{sheet.rows[row-1+index]=value});
+              else values.forEach((value,index)=>{
+                const target=sheet.rows[row-1+index]??=[];
+                value.forEach((cell,offset)=>{target[column-1+offset]=cell});
+              });
             },
           };
         },
@@ -105,6 +110,37 @@ function fixture(options={}) {
   assert.equal(context.rollbackCreatedSheetIfUnreferenced_(wrongIdentity,context.meta_()),false);
   assert.ok(workbook.getSheetByName('State_v12'),'Cleanup never deletes a same-named sheet it did not create');
   assert.deepEqual(deleted,[]);
+}
+
+{
+  const { context, workbook } = fixture();
+  const state = { items: [{ ...item, siteQuantity: 50 }], categories: [{ path: ['Foundation'] }] };
+  context.writeState_(state, 12, 'edit-nonce-12', 'Editor');
+  const output = JSON.parse(JSON.stringify(context.readHistory_()));
+  assert.deepEqual(output.revisions, [12, 11]);
+  assert.equal(output.activity.length, 1, 'Legacy revisions remain available for restore');
+  assert.equal(output.activity[0].updated, 1);
+  assert.equal(output.activity[0].actor, undefined, 'Public history only returns revision summaries');
+  assert.ok(Number.isFinite(Date.parse(output.activity[0].savedAt)));
+  const sheet = workbook.getSheetByName('State_v12');
+  assert.equal(JSON.parse(sheet.rows[0][3]).actor, 'Editor');
+  assert.deepEqual(JSON.parse(sheet.rows[1][3]), {
+    id: 'A-1', type: 'updated', fields: ['siteQuantity'], record: 'item',
+  });
+  // The deployed reader treats every nonblank A-column row as state.
+  function legacyRead(revision) {
+    const saved = workbook.getSheetByName('State_v' + revision);
+    const rows = saved.getRange(2, 1, saved.getLastRow()-1, 3).getValues();
+    return rows.filter(row => row[0]).map(([type, , json]) => {
+      assert.ok(type === 'item' || type === 'category', 'Legacy reader must recognize every stored row');
+      return JSON.parse(json);
+    });
+  }
+  assert.equal(legacyRead(12)[0].siteQuantity, 50);
+  assert.equal(context.readState_().items[0].siteQuantity, 50);
+  assert.match(context.restore_({ revision: '12', targetRevision: '11', nonce: 'restore-nonce-13' }).text, /Restored revision 11/);
+  assert.equal(legacyRead(13)[0].siteQuantity, undefined);
+  assert.equal(context.readHistory_().activity[0].action, 'restore 11');
 }
 
 console.log('PASS: failed Sheet writes remove only newly created, unreferenced revision tabs.');
