@@ -22,9 +22,9 @@ const history = path.join(destination, 'History');
 // the intended environment. The public catalog remains available by default.
 const editorAddress = process.env.SITE_BOM_REVIEW_EDITOR_URL?.trim();
 const editor = editorAddress ? new URL(editorAddress) : null;
-if (editor && (editor.protocol !== 'https:' || editor.username || editor.password ||
+if (editor && (editor.origin !== 'https://workneovi.co' || editor.username || editor.password ||
     editor.pathname !== '/apps/site-bom/editor' || editor.search || editor.hash)) {
-  throw new Error('SITE_BOM_REVIEW_EDITOR_URL must be the verified HTTPS WorkNeovi SiteBOM editor.');
+  throw new Error('SITE_BOM_REVIEW_EDITOR_URL must be the production WorkNeovi SiteBOM editor.');
 }
 const html = await fs.readFile(sourcePath, 'utf8');
 const match = html.match(/<script id="snapshot" type="application\/json">([\s\S]*?)<\/script>/);
@@ -156,7 +156,7 @@ const report = ['# Monroe Site BOM review', '',
   `Source export **${cell(path.basename(sourcePath))}**`, '',
   editor
     ? 'Open an item in WorkNeovi to record the decision after checking the source and site scope.'
-    : 'This report is read-only. The WorkNeovi editor is awaiting release verification. Use the row IDs to find items in the [public Monroe catalog](https://danneovi.github.io/Neovi-Site-BOM/).',
+    : 'This report is read-only. The WorkNeovi editor is awaiting release verification. Find items by name or row code in the [public Monroe catalog](https://danneovi.github.io/Neovi-Site-BOM/).',
   '',
   'The History folder records observed source and shared changes. One observation can cover multiple intervening revisions.', '',
   ...(sections.length ? sections : ['No quantity or source questions found.', '']),

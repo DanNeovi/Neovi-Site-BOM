@@ -127,10 +127,11 @@ without a usable quantity also get a question. The report shows the phase
 and work area so repeated item names can be identified by their row IDs.
 
 Before the editor is verified, the report links to the public catalog and
-leaves row IDs as plain text. After an authenticated save and restore check,
-set `SITE_BOM_REVIEW_EDITOR_URL` on the processor to the verified HTTPS
-WorkNeovi editor address. It then includes item links. Use the source
-references and the existing row notes to record the reason for a decision.
+leaves row IDs as plain text. Once production editing is released, verify that
+its read and write paths use the same shared workbook as the source review.
+Then set `SITE_BOM_REVIEW_EDITOR_URL` to
+`https://workneovi.co/apps/site-bom/editor` to enable item links. Use the
+source references and the existing row notes to record the reason for a decision.
 
 The private `History` folder records when a shared revision or source hash
 changed, with before and after values and the available revision timestamp and
